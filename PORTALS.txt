@@ -1,0 +1,298 @@
+import pygame
+import math
+import random
+import os
+
+# --- CONFIGURACIÓN ---
+pygame.init()
+ANCHO, ALTO = 800, 600
+ventana = pygame.display.set_mode((ANCHO, ALTO))
+pygame.display.set_caption("Portal Lab: Nate - LOGROS CON AVISO")
+
+# Colores
+NEGRO, BLANCO = (10, 10, 12), (255, 255, 255)
+GRIS_METAL, GRIS_BLOQUEADO = (45, 45, 50), (100, 100, 100)
+AZUL_P, NARANJA_P = (0, 160, 255), (255, 120, 0)
+ROJO_D, VERDE_V = (255, 50, 50), (50, 255, 80)
+ORO = (255, 215, 0)
+
+# Fuentes
+fuente_ui = pygame.font.SysFont("Consolas", 18, bold=True)
+fuente_boton = pygame.font.SysFont("Consolas", 20, bold=True)
+fuente_titulo = pygame.font.SysFont("Impact", 50)
+fuente_desc = pygame.font.SysFont("Arial", 14)
+
+# --- SISTEMA DE LOGROS ---
+LOGROS = {
+    "Piel de Acero": ["Ganá sin recibir daño.", False],
+    "Leyenda": ["10 coronas en modo MORIR.", False],
+    "A un hilo": ["Ganá con 10 HP o menos.", False],
+    "Velocista": ["Ganá en menos de 10 seg.", False],
+    "Camaleón": ["Usá los 5 colores.", False],
+    "Imán": ["3 golpes en 5 seg.", False],
+    "Portal Pro": ["Ganá sin usar A/D.", False]
+}
+
+# Notificaciones
+cola_notificaciones = []
+timer_notif = 0
+
+def desbloquear_logro(nombre):
+    if nombre in LOGROS and not LOGROS[nombre][1]:
+        LOGROS[nombre][1] = True
+        cola_notificaciones.append(nombre)
+        guardar_progreso()
+
+def guardar_progreso():
+    try:
+        with open("progreso_nate.txt", "w") as f:
+            for nombre, datos in LOGROS.items():
+                f.write(f"LOGRO:{nombre}:{datos[1]}\n")
+            f.write(f"WINS:{wins}\n")
+    except: pass
+
+def cargar_progreso():
+    global wins
+    if os.path.exists("progreso_nate.txt"):
+        try:
+            with open("progreso_nate.txt", "r") as f:
+                for linea in f:
+                    partes = linea.strip().split(":")
+                    if partes[0] == "LOGRO" and len(partes) == 3:
+                        if partes[1] in LOGROS:
+                            LOGROS[partes[1]][1] = (partes[2] == "True")
+                    elif partes[0] == "WINS":
+                        wins = int(partes[1])
+        except: pass
+
+# --- VARIABLES GLOBALES ---
+estado = "MENU"
+dificultad = "Normal"
+color_personaje = BLANCO
+wins = 0 
+vida_max = 100
+vida = 100
+velocidad_jugador = 8
+mejoras_compradas = {"velocidad": False, "vida_extra": False}
+invencible = 0
+camara_x = 0
+muros, enemigos = [], []
+p_azul, p_naranja = None, None
+jugador_rect = pygame.Rect(100, 400, 30, 60)
+vel_y = 0
+en_suelo = False
+ANCHO_MUNDO = 3500
+
+# Trackers de ronda
+danio_recibido = False
+inicio_ronda = 0
+uso_teclas_ad = False
+colores_usados = {BLANCO}
+golpes_recientes = []
+
+cargar_progreso()
+
+class RobotEnemigo:
+    def __init__(self, rect_base, vel_extra=0):
+        self.base = rect_base
+        self.rect = pygame.Rect(0, rect_base.top - 40, 35, 40)
+        self.rect.x = random.randint(rect_base.left, max(rect_base.left + 1, rect_base.right - 35))
+        v = 3 + vel_extra 
+        self.vx = random.choice([-v, v])
+    def mover(self):
+        self.rect.x += self.vx
+        if self.rect.right > self.base.right or self.rect.left < self.base.left: self.vx *= -1
+    def dibujar(self, surf, cx):
+        pygame.draw.rect(surf, (80, 80, 90), (self.rect.x - cx, self.rect.y, 35, 40), 0, 5)
+        pygame.draw.circle(surf, ROJO_D, (int(self.rect.x - cx + 17), self.rect.y + 15), 4)
+
+def generar_nivel():
+    global muros, enemigos, p_azul, p_naranja, jugador_rect, camara_x, vida, ANCHO_MUNDO, invencible
+    global danio_recibido, inicio_ronda, uso_teclas_ad, golpes_recientes
+    vida = vida_max
+    p_azul = p_naranja = None
+    camara_x = invencible = 0
+    danio_recibido = uso_teclas_ad = False
+    golpes_recientes = []
+    inicio_ronda = pygame.time.get_ticks()
+    jugador_rect.topleft = (100, 400)
+    v_extra = 2.0 if dificultad == "MORIR" else (0.8 if dificultad == "Normal" else 0)
+    ANCHO_MUNDO = 2000 if dificultad == "Fácil" else (3500 if dificultad == "Normal" else 5500)
+    suelo = pygame.Rect(0, 550, ANCHO_MUNDO, 50)
+    muros = [suelo, pygame.Rect(0, 0, ANCHO_MUNDO, 20)]
+    cant = 4 if dificultad == "Fácil" else (7 if dificultad == "Normal" else 12)
+    enemigos = [RobotEnemigo(suelo, v_extra) for _ in range(cant)]
+    for i in range(ANCHO_MUNDO // 450):
+        m = pygame.Rect(600 + i*450, random.randint(250, 450), 200, 25)
+        muros.append(m)
+        if random.random() < 0.4: enemigos.append(RobotEnemigo(m, v_extra))
+
+def crear_boton(texto, x, y, ancho, alto, color, habilitado=True):
+    m = pygame.mouse.get_pos(); clic = pygame.mouse.get_pressed()
+    r = pygame.Rect(x, y, ancho, alto); hover = r.collidepoint(m)
+    if not habilitado:
+        pygame.draw.rect(ventana, GRIS_BLOQUEADO, r, 0, 8)
+        txt = fuente_boton.render(texto, True, (150, 150, 150))
+        ventana.blit(txt, (x + (ancho - txt.get_width())//2, y + (alto - txt.get_height())//2))
+        return False
+    pygame.draw.rect(ventana, color if not hover else BLANCO, r, 0, 8)
+    txt = fuente_boton.render(texto, True, NEGRO if hover else BLANCO)
+    ventana.blit(txt, (x + (ancho - txt.get_width())//2, y + (alto - txt.get_height())//2))
+    return hover and clic[0]
+
+reloj = pygame.time.Clock(); run = True
+while run:
+    ventana.fill(NEGRO)
+    eventos = pygame.event.get()
+    for e in eventos:
+        if e.type == pygame.QUIT: run = False
+
+    if estado == "MENU":
+        ventana.blit(fuente_titulo.render("PORTAL LAB", True, AZUL_P), (240, 80))
+        if crear_boton("JUGAR", 300, 180, 200, 55, VERDE_V): generar_nivel(); estado = "JUGANDO"; pygame.time.delay(150)
+        if crear_boton("TIENDA", 300, 250, 200, 55, (180, 0, 180)): estado = "TIENDA"; pygame.time.delay(150)
+        if crear_boton("AJUSTES", 300, 320, 200, 55, NARANJA_P): estado = "AJUSTES"; pygame.time.delay(150)
+        if crear_boton("LOGROS", 300, 390, 200, 55, ORO): estado = "LOGROS"; pygame.time.delay(150)
+        txt_win = fuente_ui.render(f"CORONAS: {wins}", True, ORO)
+        ventana.blit(txt_win, (ANCHO//2 - txt_win.get_width()//2, 460))
+
+    elif estado == "LOGROS":
+        ventana.blit(fuente_titulo.render("LOGROS", True, ORO), (280, 20))
+        for i, (nombre, datos) in enumerate(LOGROS.items()):
+            x, y = 20 + (i//4)*390, 80 + (i%4)*95
+            pygame.draw.rect(ventana, GRIS_METAL if datos[1] else (30,30,35), (x, y, 370, 85), 0, 5)
+            color_nombre = ORO if datos[1] else GRIS_BLOQUEADO
+            ventana.blit(fuente_ui.render(nombre, True, color_nombre), (x + 10, y + 10))
+            ventana.blit(fuente_desc.render(datos[0], True, BLANCO if datos[1] else (80, 80, 80)), (x + 10, y + 40))
+        if crear_boton("VOLVER", 300, 530, 200, 45, GRIS_METAL): estado = "MENU"; pygame.time.delay(150)
+
+    elif estado == "TIENDA":
+        ventana.blit(fuente_titulo.render("TIENDA", True, (180, 0, 180)), (320, 30))
+        ventana.blit(fuente_ui.render(f"CORONAS: {wins}", True, ORO), (350, 100))
+        # Botas
+        pygame.draw.rect(ventana, GRIS_METAL, (100, 160, 600, 80), 0, 10)
+        ventana.blit(fuente_boton.render("BOTAS MERCURIO (+Vel)", True, BLANCO), (120, 185))
+        if not mejoras_compradas["velocidad"]:
+            if crear_boton("10 CORONAS", 500, 175, 160, 50, VERDE_V, wins >= 10):
+                wins -= 10; velocidad_jugador = 12; mejoras_compradas["velocidad"] = True; guardar_progreso(); pygame.time.delay(150)
+        else: ventana.blit(fuente_boton.render("COMPRADO", True, ORO), (530, 185))
+        # Escudo
+        pygame.draw.rect(ventana, GRIS_METAL, (100, 260, 600, 80), 0, 10)
+        ventana.blit(fuente_boton.render("ESCUDO TITANIO (+50 HP)", True, BLANCO), (120, 285))
+        if not mejoras_compradas["vida_extra"]:
+            if crear_boton("100 CORONAS", 500, 275, 160, 50, VERDE_V, wins >= 100):
+                wins -= 100; vida_max = 150; vida = 150; mejoras_compradas["vida_extra"] = True; guardar_progreso(); pygame.time.delay(150)
+        else: ventana.blit(fuente_boton.render("COMPRADO", True, ORO), (530, 285))
+        if crear_boton("VOLVER", 300, 480, 200, 50, GRIS_METAL): estado = "MENU"; pygame.time.delay(150)
+
+    elif estado == "AJUSTES":
+        ventana.blit(fuente_titulo.render("AJUSTES", True, NARANJA_P), (280, 40))
+        if crear_boton(f"DIFICULTAD: {dificultad}", 250, 150, 300, 50, AZUL_P):
+            difs = ["Fácil", "Normal", "MORIR"]
+            dificultad = difs[(difs.index(dificultad)+1)%3]; pygame.time.delay(150)
+        
+        ventana.blit(fuente_ui.render("ELEGÍ TU COLOR:", True, BLANCO), (320, 250))
+        cols = [AZUL_P, NARANJA_P, VERDE_V, ROJO_D, BLANCO, ORO]
+        for i, col in enumerate(cols):
+            if crear_boton("", 190 + i*70, 300, 60, 50, col):
+                color_personaje = col
+                colores_usados.add(col)
+                if len(colores_usados) >= 5: desbloquear_logro("Camaleón")
+        if crear_boton("VOLVER", 300, 480, 200, 50, GRIS_METAL): estado = "MENU"; pygame.time.delay(150)
+
+    elif estado == "JUGANDO":
+        keys = pygame.key.get_pressed()
+        vel_y += 0.8
+        if (keys[pygame.K_w] or keys[pygame.K_SPACE]) and en_suelo: vel_y = -16
+        if keys[pygame.K_a] or keys[pygame.K_d]: uso_teclas_ad = True
+        
+        dx = (keys[pygame.K_d] - keys[pygame.K_a]) * velocidad_jugador
+        jugador_rect.x += dx
+        for m in muros:
+            if jugador_rect.colliderect(m):
+                if dx > 0: jugador_rect.right = m.left
+                elif dx < 0: jugador_rect.left = m.right
+        
+        jugador_rect.y += vel_y; en_suelo = False
+        for m in muros:
+            if jugador_rect.colliderect(m):
+                if vel_y > 0: jugador_rect.bottom = m.top; vel_y = 0; en_suelo = True
+                elif vel_y < 0: jugador_rect.top = m.bottom; vel_y = 0
+
+        # META
+        if jugador_rect.right > ANCHO_MUNDO - 50:
+            wins += 1
+            if not danio_recibido: desbloquear_logro("Piel de Acero")
+            if wins >= 10 and dificultad == "MORIR": desbloquear_logro("Leyenda")
+            if vida <= 10: desbloquear_logro("A un hilo")
+            if (pygame.time.get_ticks() - inicio_ronda) < 10000: desbloquear_logro("Velocista")
+            if not uso_teclas_ad: desbloquear_logro("Portal Pro")
+            guardar_progreso()
+            generar_nivel()
+
+        # ENEMIGOS
+        for ene in enemigos:
+            ene.mover()
+            if jugador_rect.colliderect(ene.rect) and invencible == 0:
+                vida -= 10; invencible = 60; danio_recibido = True
+                ahora = pygame.time.get_ticks()
+                golpes_recientes.append(ahora)
+                golpes_recientes = [t for t in golpes_recientes if ahora - t < 5000]
+                if len(golpes_recientes) >= 3: desbloquear_logro("Imán")
+        
+        if invencible > 0: invencible -= 1
+        if vida <= 0: generar_nivel()
+
+        camara_x += (jugador_rect.centerx - 400 - camara_x) * 0.1
+        camara_x = max(0, min(camara_x, ANCHO_MUNDO - 800))
+        
+        for m in muros: pygame.draw.rect(ventana, GRIS_METAL, (m.x - camara_x, m.y, m.width, m.height))
+        for ene in enemigos: ene.dibujar(ventana, camara_x)
+        
+        # Stickman
+        px, py = jugador_rect.x - camara_x, jugador_rect.y
+        if invencible == 0 or (invencible // 5) % 2 == 0:
+            pygame.draw.circle(ventana, color_personaje, (int(px+15), int(py+12)), 10, 2)
+            pygame.draw.line(ventana, color_personaje, (px+15, py+22), (px+15, py+45), 2)
+            pygame.draw.line(ventana, color_personaje, (px+15, py+45), (px+5, py+60), 2)
+            pygame.draw.line(ventana, color_personaje, (px+15, py+45), (px+25, py+60), 2)
+
+        # HUD
+        pygame.draw.rect(ventana, (50,0,0), (20, 20, 200, 20))
+        pygame.draw.rect(ventana, VERDE_V, (20, 20, (max(0, vida)/vida_max)*200, 20))
+        ventana.blit(fuente_ui.render(f"HP: {vida}", True, BLANCO), (230, 20))
+        ventana.blit(fuente_ui.render(f"CORONAS: {wins}", True, ORO), (20, 50))
+        if crear_boton("PAUSA", 700, 20, 80, 35, GRIS_BLOQUEADO): estado = "PAUSA"; pygame.time.delay(150)
+
+        # Portales
+        for e in eventos:
+            if e.type == pygame.MOUSEBUTTONDOWN:
+                mx, my = pygame.mouse.get_pos()
+                r = pygame.Rect(mx + camara_x - 15, my - 25, 30, 50)
+                if e.button == 1: p_azul = r
+                if e.button == 3: p_naranja = r
+        if p_azul: pygame.draw.ellipse(ventana, AZUL_P, (p_azul.x - camara_x, p_azul.y, 30, 50), 3)
+        if p_naranja: pygame.draw.ellipse(ventana, NARANJA_P, (p_naranja.x - camara_x, p_naranja.y, 30, 50), 3)
+        if p_azul and p_naranja:
+            if jugador_rect.colliderect(p_azul): jugador_rect.center = p_naranja.center; p_azul = p_naranja = None
+            elif jugador_rect.colliderect(p_naranja): jugador_rect.center = p_azul.center; p_azul = p_naranja = None
+
+    elif estado == "PAUSA":
+        ventana.blit(fuente_titulo.render("PAUSA", True, BLANCO), (320, 150))
+        if crear_boton("REANUDAR", 300, 250, 200, 50, VERDE_V): estado = "JUGANDO"; pygame.time.delay(150)
+        if crear_boton("MENU", 300, 320, 200, 50, ROJO_D): estado = "MENU"; pygame.time.delay(150)
+
+    # --- RENDER DE NOTIFICACIONES (Visible en cualquier estado) ---
+    if cola_notificaciones:
+        if timer_notif == 0: timer_notif = 120 # 2 segundos a 60fps
+        timer_notif -= 1
+        nombre_l = cola_notificaciones[0]
+        rect_n = pygame.Rect(ANCHO - 260, 20, 240, 60)
+        pygame.draw.rect(ventana, GRIS_METAL, rect_n, 0, 10)
+        pygame.draw.rect(ventana, ORO, rect_n, 2, 10)
+        ventana.blit(fuente_ui.render("¡LOGRO!", True, ORO), (ANCHO - 250, 30))
+        ventana.blit(fuente_desc.render(nombre_l, True, BLANCO), (ANCHO - 250, 55))
+        if timer_notif <= 0: cola_notificaciones.pop(0)
+
+    pygame.display.flip(); reloj.tick(60)
+pygame.quit()
